@@ -1,0 +1,76 @@
+name: Firefox lab shells split
+
+on:
+  push:
+    paths:
+      - '.github/workflows/firefox-lab-shells-split.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Acquire and package current shells
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p out/opt out/debug out/asan packages
+
+          curl -fL --retry 5 --retry-delay 2 \
+            https://releases.mozilla.org/pub/firefox/nightly/latest-mozilla-central/jsshell-linux-x86_64.zip \
+            -o out/opt/jsshell.zip
+          unzip -q out/opt/jsshell.zip -d out/opt/shell
+          chmod +x out/opt/shell/js
+          out/opt/shell/js --version | tee out/opt/version.txt
+
+          python3 -m pip install --user -q --upgrade fuzzfetch
+          export PATH="$HOME/.local/bin:$PATH"
+          fuzzfetch --target js --branch central --debug --name debug --out out/debug
+          fuzzfetch --target js --branch central --asan --fuzzing --name asan --out out/asan
+          find out -type f -name js -exec chmod +x {} +
+
+          find out -type f -printf '%p %s\n' | sort | tee packages/manifest.txt
+          du -ah out | sort -h | tail -100 | tee packages/sizes.txt
+
+          tar -I 'zstd -10 -T0' -cf packages/opt-jsshell.tar.zst -C out opt
+          tar -I 'zstd -10 -T0' -cf packages/debug-jsshell.tar.zst -C out debug
+          tar -I 'zstd -10 -T0' -cf packages/asan-jsshell.tar.zst -C out asan
+          sha256sum packages/*.tar.zst | tee packages/SHA256SUMS
+          ls -lh packages
+
+      - name: Upload optimized shell
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-opt-jsshell-current
+          path: |
+            packages/opt-jsshell.tar.zst
+            packages/manifest.txt
+            packages/SHA256SUMS
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload debug shell
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-debug-jsshell-current
+          path: |
+            packages/debug-jsshell.tar.zst
+            packages/manifest.txt
+            packages/SHA256SUMS
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload ASan shell
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-asan-jsshell-current
+          path: |
+            packages/asan-jsshell.tar.zst
+            packages/manifest.txt
+            packages/SHA256SUMS
+          compression-level: 0
+          retention-days: 7

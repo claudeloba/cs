@@ -1,0 +1,56 @@
+name: Firefox lab acquire
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  acquire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Acquire source and shells
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p out/source out/shells/opt out/shells/debug out/shells/asan
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/mozilla-firefox/firefox.git out/source/firefox
+          cd out/source/firefox
+          git sparse-checkout set js/src js/public mfbt mozglue memory build python config third_party/rust third_party/python intl/icu modules/zlib
+          git rev-parse HEAD | tee ../revision.txt
+          cd ../../..
+          tar -I 'zstd -3 -T0' -cf out/firefox-js-src.tar.zst -C out/source firefox revision.txt
+
+          curl -fL --retry 5 https://releases.mozilla.org/pub/firefox/nightly/latest-mozilla-central/jsshell-linux-x86_64.zip -o out/shells/opt/jsshell.zip
+          unzip -q out/shells/opt/jsshell.zip -d out/shells/opt/unpacked
+          out/shells/opt/unpacked/js --version | tee out/shells/opt/version.txt
+
+          python3 -m pip install --user -q --upgrade fuzzfetch
+          export PATH="$HOME/.local/bin:$PATH"
+          fuzzfetch --target js --branch central --debug --name debug --out out/shells/debug
+          fuzzfetch --target js --branch central --asan --fuzzing --name asan --out out/shells/asan
+          find out/shells -type f -name js -exec chmod +x {} +
+          find out -maxdepth 5 -type f -printf '%p %s\n' | sort | tee out/manifest.txt
+
+      - name: Upload source
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-js-source-current
+          path: |
+            out/firefox-js-src.tar.zst
+            out/source/revision.txt
+          compression-level: 0
+          retention-days: 7
+
+      - name: Upload shells
+        uses: actions/upload-artifact@v4
+        with:
+          name: firefox-jsshells-current
+          path: |
+            out/shells
+            out/manifest.txt
+          compression-level: 0
+          retention-days: 7
